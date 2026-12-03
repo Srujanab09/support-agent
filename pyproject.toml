@@ -7,7 +7,10 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "boto3>=1.44.18",
+    "ollama>=0.6.4",
     "pydantic>=2.14.4",
+    "qdrant-client>=1.20.0",
 ]
 
 [project.scripts]
@@ -23,4 +26,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["agent"]
+
+[tool.uv]
+package = false
