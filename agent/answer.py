@@ -3,15 +3,16 @@
 Run from the repo root:
     uv run python agent/answer.py "Server shows a fan failure error. What should I do?"
 """
+import os
 import re
 import sys
 
 import ollama
 from qdrant_client import QdrantClient
 
-from ingest import COLLECTION, embed
+from ingest import COLLECTION, QDRANT_URL, embed
 
-CHAT_MODEL = "llama3.1:8b"  # or the chat model you already pulled
+CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.1:8b")  # override with an env var
 TOP_K = 4
 MIN_SCORE = 0.55  # tune after looking at real scores
 NO_ANSWER = "I don't have enough information in the help docs to answer this."
@@ -28,7 +29,7 @@ def retrieve(client: QdrantClient, question: str):
 
 
 def answer(question: str):
-    client = QdrantClient(url="http://localhost:6333")
+    client = QdrantClient(url=QDRANT_URL)
     hits = retrieve(client, question)
     if not hits:  # weak evidence: refuse before calling the model
         return NO_ANSWER, []

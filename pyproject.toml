@@ -8,9 +8,11 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.44.18",
+    "fastapi>=0.166.0",
     "ollama>=0.6.4",
     "pydantic>=2.14.4",
     "qdrant-client>=1.20.0",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]

@@ -6,6 +6,7 @@ Run from the repo root:
     uv run python agent/ingest.py --query "..."            # test a search
 """
 import argparse
+import os
 import uuid
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from qdrant_client.models import Distance, PointStruct, VectorParams
 DOCS_DIR = Path("data/docs")
 COLLECTION = "help_docs"
 EMBED_MODEL = "nomic-embed-text"  # 768-dimension vectors
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")  # set by Docker
 CHUNK_WORDS = 300   # roughly 400 tokens
 OVERLAP_WORDS = 50
 
@@ -97,7 +99,7 @@ if __name__ == "__main__":
     ap.add_argument("--source", choices=["local", "s3"], default="local")
     ap.add_argument("--bucket", help="S3 bucket name (with --source s3)")
     args = ap.parse_args()
-    qc = QdrantClient(url="http://localhost:6333")
+    qc = QdrantClient(url=QDRANT_URL)
     if args.query:
         search(qc, args.query)
     elif args.source == "s3":

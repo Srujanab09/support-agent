@@ -1,0 +1,15 @@
+# Keep the image small and free of secrets
+.venv
+.git
+.github
+.pytest_cache
+__pycache__
+*.pyc
+.DS_Store
+data/
+docs/
+evals/
+infra/
+mcp-server/
+.env
+*.env
