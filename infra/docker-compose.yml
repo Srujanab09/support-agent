@@ -25,6 +25,26 @@ services:
     volumes:
       - qdrant_storage:/qdrant/storage
 
+  agent:
+    build:
+      context: ..            # repo root, where the Dockerfile is
+      dockerfile: Dockerfile
+    container_name: support-agent
+    ports:
+      - "8000:8000"
+    environment:
+      QDRANT_URL: http://qdrant:6333                   # service name, not localhost
+      OLLAMA_HOST: http://host.docker.internal:11434   # Ollama stays on the Mac
+      CHAT_MODEL: llama3.1:8b
+    depends_on:
+      - qdrant
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
 volumes:
   pgdata:
   qdrant_storage:

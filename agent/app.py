@@ -3,10 +3,14 @@
 Run locally from the repo root:
     uv run uvicorn app:app --app-dir agent --port 8000
 """
+import ollama
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from qdrant_client import QdrantClient
 
-from answer import answer, check_citations
+from answer import CHAT_MODEL, answer, check_citations
+from ingest import COLLECTION, EMBED_MODEL, QDRANT_URL
 
 app = FastAPI(title="Support Agent")
 
@@ -17,7 +21,45 @@ class Ask(BaseModel):
 
 @app.get("/health")
 def health():
+    """Liveness: is the web server running? Docker restarts the container if this fails."""
     return {"status": "ok"}
+
+
+def _pulled_models() -> set[str]:
+    """Names of the models Ollama has pulled, with and without their tag."""
+    resp = ollama.list()
+    models = resp.get("models", []) if isinstance(resp, dict) else resp.models
+    names = set()
+    for m in models:
+        name = (m.get("model") or m.get("name")) if isinstance(m, dict) else (getattr(m, "model", None) or getattr(m, "name", None))
+        if name:
+            names.add(name)
+            names.add(name.split(":")[0])  # "nomic-embed-text:latest" also counts as "nomic-embed-text"
+    return names
+
+
+@app.get("/ready")
+def ready():
+    """Readiness: can the agent answer right now? Checks Qdrant, the index and both models.
+
+    Returns 200 when everything is ok, 503 otherwise. A load balancer would stop sending
+    traffic on 503 but would not restart the container.
+    """
+    checks = {}
+    try:
+        info = QdrantClient(url=QDRANT_URL, timeout=3).get_collection(COLLECTION)
+        checks["qdrant"] = "ok" if (info.points_count or 0) > 0 else f"collection '{COLLECTION}' is empty: run ingest.py"
+    except Exception as e:
+        checks["qdrant"] = f"unreachable ({e.__class__.__name__})"
+    try:
+        pulled = _pulled_models()
+        for model in (EMBED_MODEL, CHAT_MODEL):
+            checks[f"model {model}"] = "ok" if model in pulled else f"not pulled: run 'ollama pull {model}'"
+    except Exception as e:
+        checks["ollama"] = f"unreachable ({e.__class__.__name__})"
+    is_ready = all(v == "ok" for v in checks.values())
+    return JSONResponse(status_code=200 if is_ready else 503,
+                        content={"status": "ready" if is_ready else "not ready", "checks": checks})
 
 
 @app.post("/ask")

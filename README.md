@@ -9,7 +9,7 @@ Built as a learning and portfolio project. **All data is synthetic** (invented d
 - **Answers from the docs, with sources.** Each answer cites the help-doc chunks it used, e.g. `[1]`, and a citation check flags answers that cite nothing or cite a source that doesn't exist.
 - **Refuses instead of guessing.** If no doc matches well enough, it says *"I don't have enough information in the help docs to answer this"* without calling the LLM.
 - **Looks up live facts through MCP.** A Spring Boot MCP server exposes `get_device` (health, alerts, firmware) and `search_tickets` (similar past tickets).
-- **Runs as an HTTP service.** A FastAPI app exposes `GET /health` and `POST /ask`, packaged as a Docker image.
+- **Runs as an HTTP service.** A FastAPI app exposes `POST /ask`, plus `GET /health` (liveness: is the server up?) and `GET /ready` (readiness: are Qdrant, the index and both models available?), packaged as a Docker image.
 
 ## Architecture
 
@@ -107,6 +107,7 @@ Or through the API:
 uv run uvicorn app:app --app-dir agent --port 8000
 
 curl -s localhost:8000/health
+curl -s localhost:8000/ready     # 503 + the reason if Qdrant or a model is missing
 curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' \
   -d '{"question": "server unreachable"}'
 ```
