@@ -7,8 +7,8 @@ A support ticket agent built for learning and a portfolio.
 - mcp-server/: Java 21, Spring Boot and Spring AI MCP server
 - data/: synthetic tickets and help docs
 - evals/: test sets and scoring
-- infra/: Docker Compose for Postgres and Qdrant
-- Local model through Ollama; Amazon Bedrock later
+- infra/: Docker Compose for Qdrant, the agent (and Postgres, not used yet)
+- Everything runs locally: models in Ollama, services in Docker Compose (no AWS deployment)
 
 ## Rules
 - Use only synthetic data. No real customer data or former employer code.
