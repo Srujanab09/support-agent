@@ -4,12 +4,13 @@ services:
     container_name: support-postgres
     environment:
       POSTGRES_USER: support
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}   # from infra/.env
       POSTGRES_DB: support
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U support -d support"]
       interval: 10s
@@ -24,10 +25,34 @@ services:
       - "6334:6334"
     volumes:
       - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+    healthcheck:
+      # is port 6333 open? (bash, because the image may have no curl)
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mcp:
+    build: ../mcp-server
+    container_name: fleet-mcp
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../data/tickets.jsonl:/data/tickets.jsonl:ro   # read-only
+    command: ["--fleet.tickets-file=/data/tickets.jsonl"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s              # Spring Boot needs a few seconds to start
 
   agent:
     build:
-      context: ..            # repo root, where the Dockerfile is
+      context: ..                    # repo root, where the Dockerfile is
       dockerfile: Dockerfile
     container_name: support-agent
     ports:
@@ -36,14 +61,19 @@ services:
       QDRANT_URL: http://qdrant:6333                   # service name, not localhost
       OLLAMA_HOST: http://host.docker.internal:11434   # Ollama stays on the Mac
       CHAT_MODEL: llama3.1:8b
+      MCP_URL: http://mcp:8080/mcp                     # read from Week 3, when the agent calls tools
     depends_on:
-      - qdrant
+      qdrant:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 3
+      start_period: 20s
 
 volumes:
   pgdata:

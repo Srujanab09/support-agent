@@ -114,15 +114,24 @@ curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' \
 
 Interactive API docs: <http://localhost:8000/docs>
 
-### 4. Run the API in Docker
+### 4. Run the whole stack with one command
+
+Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD`.
 
 ```bash
-docker build -t support-agent:local .
-docker run --rm -p 8000:8000 \
-  -e QDRANT_URL=http://host.docker.internal:6333 \
-  -e OLLAMA_HOST=http://host.docker.internal:11434 \
-  support-agent:local
+docker compose -f infra/docker-compose.yml up -d --build --wait   # returns when all 4 are healthy
+docker compose -f infra/docker-compose.yml ps                     # postgres, qdrant, mcp, agent: (healthy)
+docker compose -f infra/docker-compose.yml down                   # stop; data stays in volumes
 ```
+
+| Service | Port | Health check |
+| --- | --- | --- |
+| agent (FastAPI) | 8000 | `/ready`: Qdrant has the index, both models pulled |
+| mcp (Spring Boot) | 8080 | `/actuator/health/readiness` |
+| qdrant | 6333 | port open |
+| postgres | 5432 | `pg_isready` |
+
+The agent starts only after Qdrant and the MCP server report healthy. Every service has `restart: unless-stopped`. `down -v` also deletes the volumes (the Qdrant index and Postgres data). Recovery tests are in [docs/runbook.md](docs/runbook.md).
 
 ### 5. Run the MCP server
 
@@ -188,7 +197,7 @@ Notes in [`docs/rag-notes.md`](docs/rag-notes.md) and [`docs/mcp-notes.md`](docs
 - [x] Answers with citations and refusal
 - [x] Java MCP server with two tools and tests
 - [x] HTTP API and Docker image
-- [ ] Docker Compose for the whole stack (agent, Qdrant, MCP server)
+- [x] Docker Compose for the whole stack (agent, Qdrant, MCP server)
 - [ ] Agent loop that calls the MCP tools (LangGraph)
 - [ ] Hybrid search and a reranker
 - [ ] Eval harness over the 20 tickets, run on every change
