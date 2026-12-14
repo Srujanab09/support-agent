@@ -15,8 +15,12 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import tools.jackson.databind.json.JsonMapper;
+
 @Service
 public class FleetTools {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private static final Pattern DEVICE_ID = Pattern.compile("srv-[a-z]-\\d{3}");
 
@@ -52,17 +56,19 @@ public class FleetTools {
     }
 
     @Tool(name = "search_tickets",
-          description = "Search past support tickets by keywords. Returns up to 5 matching tickets, each as one JSON line.")
-    public List<String> searchTickets(
+          description = "Search past support tickets by keywords in their subject and body. Returns up to 5 matches.")
+    public List<TicketSummary> searchTickets(
             @ToolParam(description = "Keywords to match, for example 'fan failure'") String query) {
         if (query == null || query.isBlank() || query.length() > 200) {
             throw new IllegalArgumentException("query must be 1 to 200 characters");
         }
         List<String> words = Arrays.stream(query.toLowerCase().trim().split("\\s+")).toList();
         try (Stream<String> lines = Files.lines(ticketsFile)) {
-            return lines.filter(line -> {
-                        String lower = line.toLowerCase();
-                        return words.stream().allMatch(lower::contains);
+            return lines.filter(line -> !line.isBlank())
+                    .map(line -> JSON.readValue(line, TicketSummary.class))
+                    .filter(t -> {
+                        String text = (t.subject() + " " + t.body()).toLowerCase();
+                        return words.stream().allMatch(text::contains);
                     })
                     .limit(5)
                     .toList();

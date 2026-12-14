@@ -23,7 +23,7 @@ class FleetToolsTest {
         Path file = tmp.resolve("tickets.jsonl");
         Files.writeString(file, """
                 {"id":"T-001","subject":"Discovery fails for rack B","body":"DSC-101 on srv-b-014"}
-                {"id":"T-008","subject":"Fan failure","body":"srv-e-004 went critical"}
+                {"id":"T-008","subject":"Fan failure","body":"srv-e-004 went critical","expected":{"tools":["get_device"]}}
                 """);
         tools = new FleetTools(file.toString());
     }
@@ -45,9 +45,14 @@ class FleetToolsTest {
 
     @Test
     void searchFindsMatchingTickets() {
-        List<String> hits = tools.searchTickets("fan failure");
+        List<TicketSummary> hits = tools.searchTickets("fan failure");
         assertEquals(1, hits.size());
-        assertTrue(hits.get(0).contains("T-008"));
+        assertEquals("T-008", hits.get(0).id());
+    }
+
+    @Test
+    void answerKeyIsNeverSearchedOrReturned() {
+        assertTrue(tools.searchTickets("get_device").isEmpty());   // words only in `expected` don't match
     }
 
     @Test
