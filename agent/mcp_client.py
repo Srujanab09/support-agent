@@ -10,32 +10,32 @@ import os
 import sys
 
 from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
+from mcp.client.streamable_http import streamablehttp_client
 
 MCP_URL = os.getenv("MCP_URL", "http://localhost:8080/mcp")  # Docker sets http://mcp:8080/mcp
 
 
 async def _list_tools() -> list:
-    async with streamable_http_client(MCP_URL) as (read, write, *_):
+    async with streamablehttp_client(MCP_URL) as (read, write, *_):
         async with ClientSession(read, write) as session:
             await session.initialize()
             return (await session.list_tools()).tools
 
 
 async def _call_tool(name: str, args: dict) -> dict:
-    async with streamable_http_client(MCP_URL) as (read, write, *_):
+    async with streamablehttp_client(MCP_URL) as (read, write, *_):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool(name, args)
             text = "\n".join(c.text for c in result.content if getattr(c, "type", "") == "text")
-            return {"ok": not result.is_error, "text": text}
+            return {"ok": not result.isError, "text": text}
 
 
 def list_tools_for_llm() -> list[dict]:
     """The server's tools in the format Ollama's chat(tools=...) expects."""
     return [
         {"type": "function",
-         "function": {"name": t.name, "description": t.description or "", "parameters": t.input_schema}}
+         "function": {"name": t.name, "description": t.description or "", "parameters": t.inputSchema}}
         for t in asyncio.run(_list_tools())
     ]
 
