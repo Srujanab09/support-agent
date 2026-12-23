@@ -83,7 +83,7 @@ async def answer(state: TicketState) -> dict:
     docs = '\n\n'.join(str(doc) for doc in state.get('docs', []))
     tools = '\n'.join(state.get('tool_results', []))
     prompt = ('You are a support agent. Answer the ticket using only the help docs and tool results below. '
-              'Cite help doc ids like [DSC-101]. If they do not answer it, reply exactly: ESCALATE\n\n'
+              'Cite the source of each help doc you use in square brackets. If they do not answer it, reply exactly: ESCALATE\n\n'
               f'Help docs:\n{docs}\n\nTool results:\n{tools}\n\nTicket: {state["ticket"]}')
     reply = (await llm.ainvoke(prompt)).content.strip()
     if reply == 'ESCALATE':
