@@ -1,22 +1,31 @@
-"""Day 11: the support agent as a LangGraph graph.
-classify -> retrieve -> (call_tools) -> answer, or escalate."""
+"""The support agent as a LangGraph graph, with memory and human review.
+classify -> retrieve -> (call_tools) -> answer -> (review) -> finish, or escalate -> finish.
+
+Chat with it from the repo root, as both the customer and the reviewer:
+    uv run python agent/graph.py [thread_id]
+"""
 import asyncio
 import json
+import operator
 import os
 import re
 import sys
-from typing import TypedDict
+import uuid
+from typing import Annotated, TypedDict
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_ollama import ChatOllama, OllamaEmbeddings
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 from qdrant_client import QdrantClient
 
-OLLAMA_URL = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
+OLLAMA_URL = os.getenv('OLLAMA_HOST') or os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')  # Compose sets OLLAMA_HOST
 QDRANT_URL = os.getenv('QDRANT_URL', 'http://localhost:6333')
 MCP_URL = os.getenv('MCP_URL', 'http://localhost:8080/mcp')
 MAX_TOOL_CALLS = int(os.getenv('MAX_TOOL_CALLS', '5'))
 MIN_SCORE = float(os.getenv('MIN_SCORE', '0.55'))
+REVIEW_CATEGORIES = set(os.getenv('REVIEW_CATEGORIES', 'device').split(','))   # a person approves these answers
 DEVICE_ID = re.compile(r'srv-[a-z]-\d{3}')
 
 llm = ChatOllama(model='llama3.1:8b', base_url=OLLAMA_URL, temperature=0)
@@ -36,7 +45,9 @@ class TicketState(TypedDict, total=False):
     budget_hit: bool
     answer: str
     escalated: bool
-    reason: str
+    reason: str | None
+    history: Annotated[list[str], operator.add]   # kept across turns
+    approved: bool | None                          # the reviewer's decision
 
 
 async def classify(state: TicketState) -> dict:
@@ -48,8 +59,12 @@ async def classify(state: TicketState) -> dict:
         category = json.loads(reply.content).get('category', 'unclear')
     except json.JSONDecodeError:
         category = 'unclear'
-    return {'category': category, 'device_id': match.group(0) if match else None,
-            'tool_calls': 0, 'tool_results': [], 'budget_hit': False}
+    # The checkpointer keeps every field, so clear what the last turn set. Only the device and history carry over.
+    return {'category': category,
+            'device_id': match.group(0) if match else state.get('device_id'),
+            'history': [f"customer: {state['ticket']}"],
+            'tool_calls': 0, 'tool_results': [], 'budget_hit': False,
+            'answer': '', 'escalated': False, 'reason': None, 'approved': None}
 
 
 async def retrieve(state: TicketState) -> dict:
@@ -82,8 +97,10 @@ async def call_tools(state: TicketState) -> dict:
 async def answer(state: TicketState) -> dict:
     docs = '\n\n'.join(str(doc) for doc in state.get('docs', []))
     tools = '\n'.join(state.get('tool_results', []))
+    earlier = '\n'.join(state.get('history', [])[-7:-1]) or '(none)'   # last 3 exchanges, without this ticket
     prompt = ('You are a support agent. Answer the ticket using only the help docs and tool results below. '
               'Cite help doc ids like [DSC-101]. If they do not answer it, reply exactly: ESCALATE\n\n'
+              f'Earlier in this conversation:\n{earlier}\n\n'
               f'Help docs:\n{docs}\n\nTool results:\n{tools}\n\nTicket: {state["ticket"]}')
     reply = (await llm.ainvoke(prompt)).content.strip()
     if reply == 'ESCALATE':
@@ -103,6 +120,23 @@ def escalate(state: TicketState) -> dict:
     return {'escalated': True, 'reason': reason, 'answer': f'Handing this ticket to a person: {reason}.'}
 
 
+def review(state: TicketState) -> dict:
+    """Pause until a person approves, edits or rejects the draft.
+
+    On resume this node runs again from its first line, so nothing slow may come before interrupt().
+    """
+    decision = interrupt({'draft': state['answer'], 'category': state.get('category'),
+                          'device_id': state.get('device_id'), 'tool_results': state.get('tool_results', [])})
+    if decision.get('approved'):
+        return {'approved': True, 'answer': decision.get('edited_answer') or state['answer']}
+    return {'approved': False, 'reason': f"a reviewer rejected the draft: {decision.get('note') or 'no note'}"}
+
+
+def finish(state: TicketState) -> dict:
+    """Every path ends here, so the reply goes into the history."""
+    return {'history': [f"agent: {state.get('answer', '')}"]}
+
+
 def route_after_retrieve(state: TicketState) -> str:
     best = max((doc['score'] for doc in state.get('docs', [])), default=0.0)
     if state.get('category') == 'unclear' and not state.get('device_id'):
@@ -119,7 +153,15 @@ def route_after_tools(state: TicketState) -> str:
 
 
 def route_after_answer(state: TicketState) -> str:
-    return 'escalate' if state.get('escalated') else END
+    if state.get('escalated'):
+        return 'escalate'
+    if state.get('category') in REVIEW_CATEGORIES or state.get('tool_calls', 0) > 0:
+        return 'review'
+    return 'finish'
+
+
+def route_after_review(state: TicketState) -> str:
+    return 'finish' if state.get('approved') else 'escalate'
 
 
 builder = StateGraph(TicketState)
@@ -127,21 +169,39 @@ builder.add_node('classify', classify)
 builder.add_node('retrieve', retrieve)
 builder.add_node('call_tools', call_tools)
 builder.add_node('answer', answer)
+builder.add_node('review', review)
 builder.add_node('escalate', escalate)
+builder.add_node('finish', finish)
 builder.add_edge(START, 'classify')
 builder.add_edge('classify', 'retrieve')
 builder.add_conditional_edges('retrieve', route_after_retrieve, ['call_tools', 'answer', 'escalate'])
 builder.add_conditional_edges('call_tools', route_after_tools, ['answer', 'escalate'])
-builder.add_conditional_edges('answer', route_after_answer, ['escalate', END])
-builder.add_edge('escalate', END)
-graph = builder.compile()
+builder.add_conditional_edges('answer', route_after_answer, ['review', 'finish', 'escalate'])
+builder.add_conditional_edges('review', route_after_review, ['finish', 'escalate'])
+builder.add_edge('escalate', 'finish')
+builder.add_edge('finish', END)
+# In memory: conversations are lost on restart, and only one worker can serve them.
+graph = builder.compile(checkpointer=InMemorySaver())
 
 
-async def main(ticket: str) -> None:
-    result = await graph.ainvoke({'ticket': ticket})
-    for key in ('category', 'device_id', 'tool_calls', 'escalated', 'reason', 'answer'):
-        print(f'{key}: {result.get(key)}')
+async def chat(thread_id: str) -> None:
+    config = {'configurable': {'thread_id': thread_id}}
+    print(f'thread {thread_id}. Empty line to quit.')
+    while ticket := input('\ncustomer> ').strip():
+        result = await graph.ainvoke({'ticket': ticket}, config)
+        while '__interrupt__' in result:          # the graph paused in review()
+            print('\nDRAFT FOR REVIEW:\n' + result['__interrupt__'][0].value['draft'])
+            choice = input('approve (y), edit (e) or reject (n)? ').strip().lower()
+            if choice == 'y':
+                decision = {'approved': True}
+            elif choice == 'e':
+                decision = {'approved': True, 'edited_answer': input('your version: ')}
+            else:
+                decision = {'approved': False, 'note': input('why? ')}
+            result = await graph.ainvoke(Command(resume=decision), config)
+        for key in ('category', 'device_id', 'tool_calls', 'escalated', 'approved', 'reason', 'answer'):
+            print(f'{key}: {result.get(key)}')
 
 
 if __name__ == '__main__':
-    asyncio.run(main(' '.join(sys.argv[1:]) or 'Server srv-b-014 keeps rebooting'))
+    asyncio.run(chat(sys.argv[1] if len(sys.argv) > 1 else uuid.uuid4().hex[:8]))

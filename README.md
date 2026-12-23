@@ -52,8 +52,9 @@ agent/
   ingest.py          # load docs (local or S3) → chunk → embed → upsert into Qdrant
   answer.py          # retrieve → score filter → LLM answer with citations → citation check
   app.py             # FastAPI: GET /health, GET /ready, POST /ask
+  chat_api.py        # POST /chat, POST /chat/{thread_id}/review
   security.py        # API key, per-key rate limit, body size cap
-  graph.py           # LangGraph agent: classify → retrieve → call tools → answer or escalate
+  graph.py           # LangGraph agent: classify → retrieve → call tools → answer → review, or escalate
   ticket_models.py   # Pydantic models for the ticket format
   tests/             # pytest tests (no Ollama, Qdrant or MCP needed)
 evals/
@@ -127,6 +128,19 @@ Interactive API docs: <http://localhost:8000/docs> (use **Authorize** to enter t
 | 413, 422 | the body is over 16 KB, or the question is over 2,000 characters |
 | 503 | the server has no keys set up, so it stays closed |
 
+#### Conversations and human review
+
+`POST /chat` runs the LangGraph agent and remembers the conversation. Answers about a device, or that used a tool, wait for a person:
+
+```bash
+curl -s localhost:8000/chat -H 'Content-Type: application/json' -H "X-API-Key: $KEY" \
+  -d '{"message": "srv-b-014 keeps rebooting"}'            # "status": "pending_review", a draft and a thread_id
+curl -s localhost:8000/chat/THREAD_ID/review -H 'Content-Type: application/json' -H "X-API-Key: $KEY" \
+  -d '{"approved": true}'                                  # or edited_answer, or approved: false with a note
+```
+
+Send `thread_id` with the next message to continue. A rejected draft escalates with the reviewer's note. Conversations live in memory, so a restart loses them and the API must run as one worker. Any valid key can review; there is no separate reviewer role yet.
+
 ### 4. Run the whole stack with one command
 
 Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD` and `AGENT_API_KEYS`.
@@ -178,7 +192,7 @@ uv run python evals/run_evals.py --save-baseline   # keep these scores as the on
 uv run python evals/run_evals.py --gate            # exit 1 if a score is over 5 points below the baseline
 ```
 
-The evals run the LangGraph agent in `graph.py`. `POST /ask` still uses the simpler pipeline in `answer.py`, so these scores don't describe it.
+The evals run the LangGraph agent in `graph.py`. `POST /ask` still uses the simpler pipeline in `answer.py`, so these scores don't describe it. For answers that wait for review, the draft is scored.
 
 The cases are 24 answerable, 10 partly answerable, 8 off-topic and 8 tricky. Correctness, citations, tool use and escalation are scored by plain code; the judge is an extra opinion and never decides the gate. The gate runs on the laptop before a push, because the CI runner has no model.
 
@@ -191,6 +205,7 @@ The cases are 24 answerable, 10 partly answerable, 8 off-topic and 8 tricky. Cor
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama client |
 | `AGENT_API_KEYS` | none (`/ask` answers 503) | `security.py`; one or more keys, separated by commas |
 | `RATE_LIMIT_PER_MINUTE` | `10` | `security.py`, per key |
+| `REVIEW_CATEGORIES` | `device` | `graph.py`; ticket categories a person must approve, separated by commas |
 | `JUDGE_MODEL` | `llama3.1:8b` | `run_evals.py --judge` |
 | `fleet.tickets-file` | `../data/tickets.jsonl` | MCP server (Spring property) |
 
@@ -234,6 +249,7 @@ Notes in [`docs/rag-notes.md`](docs/rag-notes.md) and [`docs/mcp-notes.md`](docs
 - [x] HTTP API and Docker image
 - [x] Docker Compose for the whole stack (agent, Qdrant, MCP server)
 - [x] Agent loop that calls the MCP tools (LangGraph)
+- [x] Conversation memory and human review
 - [x] API key, rate limit and input caps
 - [ ] Hybrid search and a reranker
 - [x] Eval harness: 50 cases, a judge model and a regression gate

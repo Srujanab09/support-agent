@@ -3,7 +3,7 @@
 Run locally from the repo root:
     uv run --env-file infra/.env uvicorn app:app --app-dir agent --port 8000
 
-/health and /ready are open, so Docker can check them. /ask needs an API key (see security.py).
+/health and /ready are open, so Docker can check them. /ask and /chat need an API key (see security.py).
 """
 import ollama
 from fastapi import Depends, FastAPI
@@ -12,11 +12,13 @@ from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 
 from answer import CHAT_MODEL, answer, check_citations
+from chat_api import router as chat_router
 from ingest import COLLECTION, EMBED_MODEL, QDRANT_URL
 from security import BodySizeLimit, require_api_key
 
 app = FastAPI(title="Support Agent")
 app.add_middleware(BodySizeLimit)
+app.include_router(chat_router, dependencies=[Depends(require_api_key)])
 
 
 class Ask(BaseModel):
