@@ -9,19 +9,24 @@ graph TD;
 	retrieve(retrieve)
 	call_tools(call_tools)
 	answer(answer)
+	review(review)
 	escalate(escalate)
+	finish(finish)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> classify;
-	answer -.-> __end__;
 	answer -.-> escalate;
+	answer -.-> finish;
+	answer -.-> review;
 	call_tools -.-> answer;
 	call_tools -.-> escalate;
 	classify --> retrieve;
+	escalate --> finish;
 	retrieve -.-> answer;
 	retrieve -.-> call_tools;
 	retrieve -.-> escalate;
-	escalate --> __end__;
+	review -.-> escalate;
+	review -.-> finish;
+	finish --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
-

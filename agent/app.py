@@ -10,9 +10,11 @@ from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 
 from answer import CHAT_MODEL, answer, check_citations
+from chat_api import router
 from ingest import COLLECTION, EMBED_MODEL, QDRANT_URL
 
 app = FastAPI(title="Support Agent")
+app.include_router(router)
 
 
 class Ask(BaseModel):
