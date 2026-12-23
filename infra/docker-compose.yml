@@ -61,7 +61,8 @@ services:
       QDRANT_URL: http://qdrant:6333                   # service name, not localhost
       OLLAMA_HOST: http://host.docker.internal:11434   # Ollama stays on the Mac
       CHAT_MODEL: llama3.1:8b
-      MCP_URL: http://mcp:8080/mcp                     # read from Week 3, when the agent calls tools
+      API_KEYS: ${API_KEYS:-}                          # from infra/.env; empty means every call gets 503
+      MCP_URL: http://mcp:8080/mcp                     # the graph calls these tools
     depends_on:
       qdrant:
         condition: service_healthy
