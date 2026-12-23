@@ -9,7 +9,7 @@ Built as a learning and portfolio project. **All data is synthetic** (invented d
 - **Answers from the docs, with sources.** Each answer cites the help-doc chunks it used, e.g. `[1]`, and a citation check flags answers that cite nothing or cite a source that doesn't exist.
 - **Refuses instead of guessing.** If no doc matches well enough, it says *"I don't have enough information in the help docs to answer this"* without calling the LLM.
 - **Looks up live facts through MCP.** A Spring Boot MCP server exposes `get_device` (health, alerts, firmware) and `search_tickets` (similar past tickets).
-- **Runs as an HTTP service.** A FastAPI app exposes `POST /ask`, plus `GET /health` (liveness: is the server up?) and `GET /ready` (readiness: are Qdrant, the index and both models available?), packaged as a Docker image.
+- **Runs as a secured HTTP service.** A FastAPI app exposes `POST /ask` (API key, per-key rate limit, input size cap), plus `GET /health` (liveness: is the server up?) and `GET /ready` (readiness: are Qdrant, the index and both models available?), packaged as a Docker image.
 
 ## Architecture
 
@@ -51,7 +51,8 @@ flowchart LR
 agent/
   ingest.py          # load docs (local or S3) → chunk → embed → upsert into Qdrant
   answer.py          # retrieve → score filter → LLM answer with citations → citation check
-  app.py             # FastAPI: GET /health, POST /ask
+  app.py             # FastAPI: GET /health, GET /ready, POST /ask
+  security.py        # API key check, rate limit, body size cap
   ticket_models.py   # Pydantic models for the ticket format
   tests/             # pytest tests for the ticket data
 mcp-server/          # Spring Boot MCP server (Java 21)
@@ -104,19 +105,31 @@ uv run python agent/answer.py "server unreachable"
 Or through the API:
 
 ```bash
-uv run uvicorn app:app --app-dir agent --port 8000
+cp infra/.env.example infra/.env     # once; then set API_KEYS (openssl rand -hex 32)
+uv run --env-file infra/.env uvicorn app:app --app-dir agent --port 8000
 
 curl -s localhost:8000/health
 curl -s localhost:8000/ready     # 503 + the reason if Qdrant or a model is missing
-curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' -H "X-API-Key: $API_KEY" \
   -d '{"question": "server unreachable"}'
 ```
 
 Interactive API docs: <http://localhost:8000/docs>
 
+| `/ask` answers | When |
+| --- | --- |
+| 200 | valid key |
+| 401 | no key, or a wrong key |
+| 411 / 413 | no `Content-Length` / body over 16,000 bytes |
+| 422 | question shorter than 3 or longer than 2,000 characters |
+| 429 | this key used up its requests for the minute; `Retry-After` says how long to wait |
+| 503 | the server has no `API_KEYS` set (it refuses everyone rather than letting everyone in) |
+
+`/health` and `/ready` need no key, because Docker's health check calls them.
+
 ### 4. Run the whole stack with one command
 
-Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD`.
+Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD` and `API_KEYS`.
 
 ```bash
 docker compose -f infra/docker-compose.yml up -d --build --wait   # returns when all 4 are healthy
@@ -157,6 +170,8 @@ cd mcp-server && ./mvnw test          # Java
 | --- | --- | --- |
 | `QDRANT_URL` | `http://localhost:6333` | `ingest.py`, `answer.py` |
 | `CHAT_MODEL` | `llama3.1:8b` | `answer.py` |
+| `API_KEYS` | none (required) | `security.py`: comma-separated, one key per client |
+| `RATE_LIMIT_PER_MINUTE` | `10` | `security.py`: per key |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama client |
 | `fleet.tickets-file` | `../data/tickets.jsonl` | MCP server (Spring property) |
 
@@ -180,6 +195,7 @@ Citation check: ok, cites [1]
 - **Temperature 0 and a citation check** keep answers close to the sources and make tests repeatable.
 - **Settings from environment variables,** so the same code and image run on a laptop, in Docker Compose, or on a cloud container service.
 - **Read-only tools with server-side validation.** The MCP server rejects malformed or unknown device IDs and caps search results at 5.
+- **The API fails closed.** Keys are compared in constant time, never logged, and a missing `API_KEYS` setting blocks everyone instead of opening the API. The rate limit is in memory, so it fits one worker; several would need a shared store such as Redis.
 - **Local first.** Ollama and Qdrant run locally, so development costs nothing; the AWS deployment (ECR, ECS Fargate, ALB) is designed but not run.
 
 ## What testing taught me

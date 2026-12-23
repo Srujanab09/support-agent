@@ -1,18 +1,20 @@
 """HTTP API for the support agent.
 
 Run locally from the repo root:
-    uv run uvicorn app:app --app-dir agent --port 8000
+    uv run --env-file infra/.env uvicorn app:app --app-dir agent --port 8000
 """
 import ollama
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 
 from answer import CHAT_MODEL, answer, check_citations
 from ingest import COLLECTION, EMBED_MODEL, QDRANT_URL
+from security import limit_body_size, rate_limit
 
 app = FastAPI(title="Support Agent")
+app.middleware("http")(limit_body_size)
 
 
 class Ask(BaseModel):
@@ -62,7 +64,7 @@ def ready():
                         content={"status": "ready" if is_ready else "not ready", "checks": checks})
 
 
-@app.post("/ask")
+@app.post("/ask", dependencies=[Depends(rate_limit)])  # rate_limit checks the API key first
 def ask(req: Ask):
     text, hits = answer(req.question)
     return {
