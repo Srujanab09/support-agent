@@ -27,3 +27,5 @@ Shortcut used below: `alias dc='docker compose -f infra/docker-compose.yml'`
 - "failed to connect to the docker API": Docker Desktop isn't running (`open -a Docker`).
 - Agent unhealthy, `/ready` says the collection is empty: `uv run python agent/ingest.py`.
 - `/ready` says a model isn't pulled: `ollama pull llama3.1:8b` or `ollama pull nomic-embed-text`.
+- `/ask` answers 503 "no keys set up": set `AGENT_API_KEYS` in `infra/.env`, then `dc up -d agent`.
+- `/ask` answers 401: send the key in the `X-API-Key` header. To replace a key, add the new one after a comma, move clients over, then remove the old one.

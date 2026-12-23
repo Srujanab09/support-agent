@@ -9,7 +9,7 @@ Built as a learning and portfolio project. **All data is synthetic** (invented d
 - **Answers from the docs, with sources.** Each answer cites the help-doc chunks it used, e.g. `[1]`, and a citation check flags answers that cite nothing or cite a source that doesn't exist.
 - **Refuses instead of guessing.** If no doc matches well enough, it says *"I don't have enough information in the help docs to answer this"* without calling the LLM.
 - **Looks up live facts through MCP.** A Spring Boot MCP server exposes `get_device` (health, alerts, firmware) and `search_tickets` (similar past tickets).
-- **Runs as an HTTP service.** A FastAPI app exposes `POST /ask`, plus `GET /health` (liveness: is the server up?) and `GET /ready` (readiness: are Qdrant, the index and both models available?), packaged as a Docker image.
+- **Runs as an HTTP service.** A FastAPI app exposes `POST /ask`, which needs an API key, plus `GET /health` (liveness: is the server up?) and `GET /ready` (readiness: are Qdrant, the index and both models available?), packaged as a Docker image.
 
 ## Architecture
 
@@ -51,9 +51,14 @@ flowchart LR
 agent/
   ingest.py          # load docs (local or S3) → chunk → embed → upsert into Qdrant
   answer.py          # retrieve → score filter → LLM answer with citations → citation check
-  app.py             # FastAPI: GET /health, POST /ask
+  app.py             # FastAPI: GET /health, GET /ready, POST /ask
+  security.py        # API key, per-key rate limit, body size cap
+  graph.py           # LangGraph agent: classify → retrieve → call tools → answer or escalate
   ticket_models.py   # Pydantic models for the ticket format
-  tests/             # pytest tests for the ticket data
+  tests/             # pytest tests (no Ollama, Qdrant or MCP needed)
+evals/
+  cases.jsonl        # 50 questions with an answer key
+  run_evals.py       # scores the agent and writes reports/<date>.md
 mcp-server/          # Spring Boot MCP server (Java 21)
   src/main/java/com/example/fleetmcp/
     FleetTools.java  # @Tool get_device, @Tool search_tickets
@@ -104,19 +109,27 @@ uv run python agent/answer.py "server unreachable"
 Or through the API:
 
 ```bash
-uv run uvicorn app:app --app-dir agent --port 8000
+cp -n infra/.env.example infra/.env   # then set AGENT_API_KEYS, for example from: openssl rand -hex 32
+uv run --env-file infra/.env uvicorn app:app --app-dir agent --port 8000
 
 curl -s localhost:8000/health
 curl -s localhost:8000/ready     # 503 + the reason if Qdrant or a model is missing
-curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/ask -H 'Content-Type: application/json' -H "X-API-Key: $KEY" \
   -d '{"question": "server unreachable"}'
 ```
 
-Interactive API docs: <http://localhost:8000/docs>
+Interactive API docs: <http://localhost:8000/docs> (use **Authorize** to enter the key)
+
+| Response | When |
+| --- | --- |
+| 401 | the key is missing or wrong |
+| 429 | more than `RATE_LIMIT_PER_MINUTE` requests in 60 seconds with one key; `Retry-After` says how long to wait |
+| 413, 422 | the body is over 16 KB, or the question is over 2,000 characters |
+| 503 | the server has no keys set up, so it stays closed |
 
 ### 4. Run the whole stack with one command
 
-Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD`.
+Docker Desktop and Ollama must be running, and `infra/.env` must hold `POSTGRES_PASSWORD` and `AGENT_API_KEYS`.
 
 ```bash
 docker compose -f infra/docker-compose.yml up -d --build --wait   # returns when all 4 are healthy
@@ -151,6 +164,24 @@ uv run pytest agent/tests -v          # Python
 cd mcp-server && ./mvnw test          # Java
 ```
 
+GitHub Actions runs both on every push and pull request.
+
+### 7. Run the evals
+
+With Ollama running, the docs indexed, and `qdrant` and `mcp` up:
+
+```bash
+uv run python evals/run_evals.py                   # 50 cases, writes evals/reports/<date>.md
+uv run python evals/run_evals.py --judge           # also grade the answers with JUDGE_MODEL
+uv run python evals/run_evals.py --ids E-001 E-035 # a quick check of a few cases
+uv run python evals/run_evals.py --save-baseline   # keep these scores as the ones to beat
+uv run python evals/run_evals.py --gate            # exit 1 if a score is over 5 points below the baseline
+```
+
+The evals run the LangGraph agent in `graph.py`. `POST /ask` still uses the simpler pipeline in `answer.py`, so these scores don't describe it.
+
+The cases are 24 answerable, 10 partly answerable, 8 off-topic and 8 tricky. Correctness, citations, tool use and escalation are scored by plain code; the judge is an extra opinion and never decides the gate. The gate runs on the laptop before a push, because the CI runner has no model.
+
 ## Configuration
 
 | Variable | Default | Used by |
@@ -158,6 +189,9 @@ cd mcp-server && ./mvnw test          # Java
 | `QDRANT_URL` | `http://localhost:6333` | `ingest.py`, `answer.py` |
 | `CHAT_MODEL` | `llama3.1:8b` | `answer.py` |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama client |
+| `AGENT_API_KEYS` | none (`/ask` answers 503) | `security.py`; one or more keys, separated by commas |
+| `RATE_LIMIT_PER_MINUTE` | `10` | `security.py`, per key |
+| `JUDGE_MODEL` | `llama3.1:8b` | `run_evals.py --judge` |
 | `fleet.tickets-file` | `../data/tickets.jsonl` | MCP server (Spring property) |
 
 ## Example
@@ -179,6 +213,7 @@ Citation check: ok, cites [1]
 - **Refuse before generating.** Low-scoring retrieval never reaches the LLM — cheaper and safer.
 - **Temperature 0 and a citation check** keep answers close to the sources and make tests repeatable.
 - **Settings from environment variables,** so the same code and image run on a laptop, in Docker Compose, or on a cloud container service.
+- **Closed by default.** With no key set up, `/ask` refuses everyone. Keys are compared in constant time and never logged. The rate limit lives in the process, so running more than one worker needs a shared store such as Redis.
 - **Read-only tools with server-side validation.** The MCP server rejects malformed or unknown device IDs and caps search results at 5.
 - **Local first.** Ollama and Qdrant run locally, so development costs nothing; the AWS deployment (ECR, ECS Fargate, ALB) is designed but not run.
 
@@ -198,9 +233,11 @@ Notes in [`docs/rag-notes.md`](docs/rag-notes.md) and [`docs/mcp-notes.md`](docs
 - [x] Java MCP server with two tools and tests
 - [x] HTTP API and Docker image
 - [x] Docker Compose for the whole stack (agent, Qdrant, MCP server)
-- [ ] Agent loop that calls the MCP tools (LangGraph)
+- [x] Agent loop that calls the MCP tools (LangGraph)
+- [x] API key, rate limit and input caps
 - [ ] Hybrid search and a reranker
-- [ ] Eval harness over the 20 tickets, run on every change
+- [x] Eval harness: 50 cases, a judge model and a regression gate
+- [ ] First eval report and baseline
 
 ## Data and content rules
 
