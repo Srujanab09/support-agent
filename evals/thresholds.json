@@ -1,0 +1,5 @@
+{
+  "min": {"correct": 0.6, "routing": 0.7, "citations": 0.6, "tools": 0.9},
+  "max": {"max_tool_calls": 5, "errors": 0},
+  "max_drop": 0.05
+}

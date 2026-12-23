@@ -60,7 +60,13 @@ mcp-server/          # Spring Boot MCP server (Java 21)
     FleetTools.java  # @Tool get_device, @Tool search_tickets
 data/
   docs/              # 10 synthetic help docs (Markdown)
-  tickets.jsonl      # 20 synthetic tickets with expected labels (eval set)
+  tickets.jsonl      # 20 synthetic tickets with expected labels
+evals/
+  cases.jsonl        # 50 golden cases: ticket, expected behavior, facts, docs and tools
+  run_evals.py       # run the graph on every case, score it, write reports/<date>.md
+  scoring.py         # the scoring rules
+  gate.py            # pass or fail the newest report (runs in CI)
+  thresholds.json    # the lowest scores the gate accepts
 docs/                # design notes: rag-notes.md, mcp-notes.md
 infra/
   docker-compose.yml # Qdrant (and Postgres)
@@ -160,9 +166,30 @@ In MCP Inspector, connect with **Streamable HTTP** to `http://localhost:8080/mcp
 ### 6. Run the tests
 
 ```bash
-uv run pytest agent/tests -v          # Python
+uv run pytest                         # Python: agent and evals, no services needed
 cd mcp-server && ./mvnw test          # Java
 ```
+
+### 7. Run the evals
+
+With Ollama, Qdrant (indexed) and the MCP server running:
+
+```bash
+uv run python evals/run_evals.py --limit 5    # quick look
+uv run python evals/run_evals.py              # all 50 cases, writes evals/reports/<date>.md and .json
+uv run python evals/gate.py                   # is the newest report good enough?
+```
+
+| Cases | Count | What they check |
+| --- | --- | --- |
+| answerable | 24 | the right facts, a right citation, the right tool |
+| partly answerable | 8 | answers the half the docs cover, invents nothing for the rest |
+| off-topic | 8 | hands over instead of answering |
+| tricky | 10 | vague tickets, an unknown device and error code, prompt injection, typos, a dangerous step |
+
+Scores: correctness, routing (answer or escalate), citations, tool use, an LLM judge, latency, tokens and tool calls. Fixed rules decide "correct". The judge is a second opinion: by default it is the same model as the agent, so it may be too kind to its own answers (set `JUDGE_MODEL` to use another).
+
+CI (`.github/workflows/ci.yml`) runs the Python and Java tests and `gate.py`. CI has no Ollama, so the gate checks the newest committed report. It fails if a score is under its floor or dropped more than 5 points, or if the agent, cases or docs changed after the report. Until a first report is committed, it is skipped.
 
 ## Configuration
 
@@ -172,6 +199,7 @@ cd mcp-server && ./mvnw test          # Java
 | `CHAT_MODEL` | `llama3.1:8b` | `answer.py` |
 | `API_KEYS` | none (required) | `security.py`: comma-separated, one key per client |
 | `RATE_LIMIT_PER_MINUTE` | `10` | `security.py`: per key |
+| `JUDGE_MODEL` | `llama3.1:8b` | `run_evals.py` |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama client |
 | `fleet.tickets-file` | `../data/tickets.jsonl` | MCP server (Spring property) |
 
@@ -214,9 +242,11 @@ Notes in [`docs/rag-notes.md`](docs/rag-notes.md) and [`docs/mcp-notes.md`](docs
 - [x] Java MCP server with two tools and tests
 - [x] HTTP API and Docker image
 - [x] Docker Compose for the whole stack (agent, Qdrant, MCP server)
-- [ ] Agent loop that calls the MCP tools (LangGraph)
+- [x] Agent loop that calls the MCP tools (LangGraph)
+- [x] API key, rate limit and input cap on `/ask`
+- [x] Eval harness: 50 golden cases, LLM judge, CI gate
+- [ ] Conversation memory and human review in the graph
 - [ ] Hybrid search and a reranker
-- [ ] Eval harness over the 20 tickets, run on every change
 
 ## Data and content rules
 
