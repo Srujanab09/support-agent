@@ -62,6 +62,8 @@ services:
       OLLAMA_HOST: http://host.docker.internal:11434   # Ollama stays on the Mac
       CHAT_MODEL: llama3.1:8b
       MCP_URL: http://mcp:8080/mcp                     # read from Week 3, when the agent calls tools
+      AGENT_API_KEYS: ${AGENT_API_KEYS:-}              # from infra/.env; empty means /ask answers 503
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-10}
     depends_on:
       qdrant:
         condition: service_healthy

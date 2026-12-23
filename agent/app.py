@@ -1,18 +1,22 @@
 """HTTP API for the support agent.
 
 Run locally from the repo root:
-    uv run uvicorn app:app --app-dir agent --port 8000
+    uv run --env-file infra/.env uvicorn app:app --app-dir agent --port 8000
+
+/health and /ready are open, so Docker can check them. /ask needs an API key (see security.py).
 """
 import ollama
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 
 from answer import CHAT_MODEL, answer, check_citations
 from ingest import COLLECTION, EMBED_MODEL, QDRANT_URL
+from security import BodySizeLimit, require_api_key
 
 app = FastAPI(title="Support Agent")
+app.add_middleware(BodySizeLimit)
 
 
 class Ask(BaseModel):
@@ -62,7 +66,7 @@ def ready():
                         content={"status": "ready" if is_ready else "not ready", "checks": checks})
 
 
-@app.post("/ask")
+@app.post("/ask", dependencies=[Depends(require_api_key)])
 def ask(req: Ask):
     text, hits = answer(req.question)
     return {
